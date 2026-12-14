@@ -1,0 +1,10 @@
+{
+  "name": "aurora-appsscript",
+  "version": "2.0.0",
+  "private": true,
+  "description": "Aurora - Google Apps Script edition (tests run under Node, no dependencies)",
+  "scripts": {
+    "test": "node --test tests/aurora.test.js"
+  },
+  "engines": { "node": ">=18" }
+}

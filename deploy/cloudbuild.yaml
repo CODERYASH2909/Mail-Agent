@@ -1,0 +1,11 @@
+# Used by deploy/cloudrun.sh:  gcloud builds submit --config deploy/cloudbuild.yaml --substitutions _IMAGE=...
+substitutions:
+  _IMAGE: ""
+  _WITH_POSTGRES: "false"
+steps:
+  - name: gcr.io/cloud-builders/docker
+    args: ["build", "--build-arg", "WITH_POSTGRES=${_WITH_POSTGRES}", "-t", "${_IMAGE}", "."]
+images:
+  - "${_IMAGE}"
+options:
+  logging: CLOUD_LOGGING_ONLY

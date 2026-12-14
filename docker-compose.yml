@@ -1,0 +1,15 @@
+# Local run:  cp .env.example .env  (fill it in)  &&  docker compose up --build
+services:
+  aurora:
+    build: .
+    ports:
+      - "8080:8080"
+    env_file: .env
+    environment:
+      DATABASE_URL: sqlite:////app/data/aurora.db
+      ENABLE_INTERNAL_SCHEDULER: "true"   # fine on a single long-running container
+    volumes:
+      - aurora-data:/app/data
+    restart: unless-stopped
+volumes:
+  aurora-data:

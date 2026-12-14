@@ -1,0 +1,5 @@
+-r requirements.txt
+pytest==9.2.0
+pytest-cov==7.1.0
+# optional, only for tests/e2e/ui_check.py (then run: playwright install chromium)
+# playwright

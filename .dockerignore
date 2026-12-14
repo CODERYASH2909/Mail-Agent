@@ -1,0 +1,16 @@
+.git
+.gitignore
+.env
+.venv
+venv
+env
+__pycache__
+*.pyc
+.pytest_cache
+data
+tests
+deploy
+*.md
+Dockerfile
+docker-compose.yml
+appsscript
