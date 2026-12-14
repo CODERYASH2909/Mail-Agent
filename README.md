@@ -251,6 +251,35 @@ flowchart TB
 
 Design principles: **ports and adapters** (the graph depends only on `app/ports.py`, which is why it can be tested end-to-end without Google), **no hidden state** (watermark, runs and models live in the database), **fail soft** (a single failed email, label or Augur fetch never aborts a briefing), **deterministic guards around the model** (ownership override, reply suppression, local-model guards).
 
+### Google Apps Script Edition — System Design (`appsscript/`)
+
+For single-user, **$0 hosting**, the Apps Script edition runs the same agentic design natively inside Google's V8 runtime without FastAPI, Docker, or an external database:
+
+```mermaid
+flowchart TB
+    TR["Daily Time-Based Trigger (runBriefing) or Manual (previewBriefing / testBriefing)"] --> MAIN["main.gs: executeBriefing(mode)"]
+    MAIN --> CFG["config.gs + Script Properties (AI_PROVIDER, API keys, MAX_EMAILS=25)"]
+    MAIN --> STATE["state.gs: LAST_RUN_EPOCH watermark"]
+    MAIN --> GMAIL["gmail.gs: GmailApp.search (after:epoch in:inbox, sent context, ignore drafts)"]
+    MAIN --> CAL["calendar.gs: CalendarApp today events + Meet links"]
+    GMAIL --> AGENT["agent.gs: sequential analyzeAll -> generateOverallSummary -> reviewBriefing -> repair once"]
+    CAL --> AGENT
+    AGENT --> AI["ai.gs -> providers/*.gs (claude, gemini, openai, grok) via UrlFetchApp + fetchWithRetry"]
+    AGENT --> BRIEF["briefing.gs + augur.gs: HTML + plain-text builder (mailto drafts, escaped URLs)"]
+    BRIEF -->|"mode=preview"| DRAFT["GmailApp.createDraft (no labels, watermark untouched)"]
+    BRIEF -->|"mode=full/test"| SEND["GmailApp.sendEmail + Aurora/Skipped label"]
+    SEND -->|"mode=full only"| WM["Update LAST_RUN_EPOCH to run start"]
+```
+
+| Design dimension | Python edition (`app/`) | Apps Script edition (`appsscript/`) |
+|---|---|---|
+| **Runtime & hosting** | Python 3.12 / Uvicorn / Docker / Cloud Run | Google Apps Script V8 runtime (serverless, $0) |
+| **Auth & permissions** | OAuth 2.0 + PKCE; encrypted refresh token in DB | Built-in script owner OAuth scopes (`appsscript.json`) |
+| **Execution model** | `ThreadPoolExecutor` (up to 8 workers) + shared `RateLimiter` | Sequential loop with `Utilities.sleep(getCallDelay())` (8s for Gemini, 400ms others) |
+| **Execution limits** | Configurable (`--timeout 3600` on Cloud Run) | ~6-minute Google Apps Script limit (`MAX_EMAILS` defaults to `25`) |
+| **State & config** | SQLAlchemy (`users`, `user_settings`, `runs`, `email_analyses`, `briefings`, `triage_models`) | `PropertiesService.getScriptProperties()` (`LAST_RUN_EPOCH`, keys, overrides) |
+| **Local ML triage** | Optional PyTorch `TriageNet` (`app/ml/`) | Not present (all emails go to the LLM) |
+
 ---
 
 ## 5. Multi-agent architecture
@@ -417,26 +446,75 @@ sequenceDiagram
     API-->>UI: sandboxed HTML
 ```
 
+### LLM Model & Prompt-to-Briefing Inference Workflow (Detailed)
+
+Both editions share the same structured LLM reasoning and verification workflow so model outputs stay reliable, safe against prompt injection, and coherent:
+
+```mermaid
+flowchart TD
+    IN["EmailData + SentContext (last 5d, max 40)"] --> DEF["Defang closing tags: </email>, </thread_context>, </recent_sent_mail>"]
+    DEF --> PR["Build strict JSON prompt + recipient role + thread context"]
+    PR --> CALL["Provider call with rate limit & retry/backoff (429/5xx/network, Retry-After <= 90s)"]
+    CALL -->|"HTTP 200"| PARSE["safeJsonParse: bare JSON -> fenced block -> first {...} object"]
+    CALL -->|"retries exhausted / 4xx"| ERR["Flag error=true (never labeled Aurora/Skipped)"]
+    PARSE -->|"unparseable"| ERR
+    PARSE -->|"valid JSON"| GUARD["Deterministic guards: enum coercion, role=='sent' -> owner='someone_else', reply suppression"]
+    ERR --> CRITIC["Critic (reviewBriefing / critic.py): check summary leaks, fences, ownership coherence"]
+    GUARD --> CRITIC
+    CRITIC -->|"retryable issues (1st pass)"| REPAIR["Repair pass: temperature=0 + strict JSON instruction"]
+    REPAIR --> SUM["Regenerate Executive Overview (or count-based fallback)"]
+    CRITIC -->|"clean"| SUM
+```
+
+1. **Untrusted input isolation**: Every email body (capped at `MAX_BODY_CHARS`, default `2000`), prior thread snippet (up to 5 earlier messages), and sent-mail snippet is passed through tag defanging (`</email>` → `<\/email>`, etc.) and enclosed in XML-style data tags declared untrusted in the system prompt.
+2. **Provider request shaping**:
+   - **Gemini**: Apps Script defaults to `gemini-3.5-flash-lite` (`appsscript/src/providers/gemini.gs`); Python defaults to `gemini-2.5-flash` (`app/llm/providers.py`). Keys are sent in the `x-goog-api-key` header (never in the URL) and redacted from error logs. For `gemini-2.5-flash`, `thinkingConfig: { thinkingBudget: 0 }` prevents reasoning tokens from truncating JSON; for `gemini-3.5-flash-lite`, `thinkingBudget` is omitted because Flash-Lite defaults to minimal thinking and rejects numeric `thinkingBudget`.
+   - **Claude**: Default `claude-haiku-4-5`; newer models matching `CLAUDE_NO_TEMPERATURE` omit `temperature` to avoid HTTP 400.
+   - **OpenAI / Grok**: `gpt-4o` (with `max_completion_tokens` handling for `o*`/`gpt-5*` models) and `grok-3`.
+3. **Rate limiting & backoff**:
+   - Retries on `{429, 500, 502, 503, 504, 529}` and network/transport errors, honoring `Retry-After` capped at `90s`. Gemini uses a longer backoff schedule `(15s, 30s, 60s)` and `8s` inter-call spacing (or `7 rpm` in Python's `RateLimiter`); other providers use `(2s, 6s, 15s)` and `400ms` / `300 rpm`.
+4. **Post-inference deterministic guards**:
+   - Invalid `category`, `fyiCategory`, or `owner` values coerce safely (`fyi` / `other` / `unclear`).
+   - If the latest message was authored by the user (`recipientRole == "sent"`), `owner` is forced in code to `"someone_else"` regardless of model output.
+   - `proposedReply` is stripped unless `category == "action"` and `owner != "someone_else"`.
+5. **Critic & single repair round**:
+   - Deterministic rules catch failed API calls, unparseable JSON, leaked `"category"` strings inside summaries, and code fences, then trigger one `strict=True` retry at `temperature=0`. Anything still failing after repair is rendered in *Could Not Analyze* rather than hidden as a skip.
+
 ---
 
 ## 7. Machine-learning workflow (local triage model)
 
-Aurora's core analysis is *inference with hosted LLMs* - no model training is needed for that. The ML workflow below concerns the one learned component, the optional local triage classifier, whose purpose is to cut cost and latency by skipping obvious newsletters without an API call.
+Aurora's core analysis is *inference with hosted LLMs* - no model training is needed for that. The ML workflow below concerns the one learned component (in the Python edition), the optional local triage classifier (`TriageNet`), whose purpose is to cut cost and latency by skipping obvious newsletters without an API call.
+
+```mermaid
+flowchart LR
+    A["LLM-labeled emails (opt-in feature_text)"] --> B["Clean: exclude errors & local predictions, deduplicate"]
+    B --> C{"Count >= 150 and skip + other class?"}
+    C -->|"no"| STOP["422 TrainingError"]
+    C -->|"yes"| D["Stratified 80/20 split (seed=7)"]
+    D --> E["Hashed crc32 tokens % 16384 (max 256 tokens)"]
+    E --> F["Train TriageNet: class-weighted CrossEntropy + AdamW + early stopping"]
+    F --> G["Calibrate threshold on val: smallest thr in 0.80..0.99 with >=97% skip precision"]
+    G --> H{"val_skips >= 10 and precision >= 97%?"}
+    H -->|"no"| UNSAFE["Store checkpoint with auto_skip_safe=False"]
+    H -->|"yes"| SAFE["Store checkpoint with auto_skip_safe=True"]
+    SAFE --> INF["Runtime triage: skip only if safe, conf >= max(model, user_thr), not priority/sent/self"]
+```
 
 | Stage | What happens | Code |
 |---|---|---|
-| **Dataset ingestion** | While *Store tokenised features* is on, every successful LLM analysis stores its label (`action`/`fyi`/`skip`) and a **feature string** (sender domain, role, unsubscribe-header flag, subject words, first ~90 body words) - not the raw body | `services/runner.py`, `ml/features.py` |
-| **Exploratory analysis** | The UI shows example count (need ≥ 150), and after training the per-class precision/recall/support | `services/ml_service.py`, UI *Local model* tab |
-| **Data cleaning** | Failed analyses and local-model decisions are excluded (no label feedback loops); exact duplicate (features, label) pairs are removed | `ml_service.collect_examples` |
-| **Feature engineering** | Hashed bag of tokens: `crc32(token) % 16384` (stable across processes, no vocabulary file), metadata tags such as `sd:domain`, `role:`, `unsub:1`, subject tokens prefixed `s:` | `ml/features.py` |
-| **Algorithm selection** | `EmbeddingBag(mean)` → MLP. Chosen because it handles variable-length text without padding, trains in seconds on CPU and is tiny (526,595 parameters) | `ml/model.py` |
-| **Training** | Stratified 80/20 split, class-weighted cross-entropy, AdamW, gradient clipping, early stopping on validation loss | `ml/trainer.py` |
-| **Hyperparameter tuning** | Fixed, conservative defaults (embedding 32, hidden 64, dropout 0.3, lr 3e-3, batch 32, ≤ 40 epochs, patience 6). There is no automated search - with a few hundred examples a search would mostly fit noise | `ml/trainer.py` |
-| **Evaluation** | Held-out accuracy, per-class precision/recall/support | `trainer.train_triage` |
-| **Safety calibration** | Picks the smallest confidence threshold (0.80-0.99) at which *skip* predictions on held-out data reach ≥ 97 % precision; requires ≥ 10 held-out skips. If none qualifies the model is flagged **not safe** and is never used | `trainer._choose_skip_threshold` |
+| **Dataset ingestion** | While *Store tokenised features* is on, every successful LLM analysis stores its label (`action`/`fyi`/`skip`) and a **feature string** (`sd:<domain>`, `se:<email>`, `role:<role>`, `unsub:0\|1`, `thread:0\|1`, up to 24 `s:<word>` subject tokens, and up to 90 words from `body[:600]`) - never the raw body | `services/runner.py`, `ml/features.py` |
+| **Exploratory analysis** | The UI shows example count (need `MIN_EXAMPLES = 150`), and after training the per-class precision/recall/support | `services/ml_service.py`, UI *Local model* tab |
+| **Data cleaning** | Failed analyses and local-model decisions are excluded (no label feedback loops); exact duplicate `(feature_text, label)` pairs are removed | `ml_service.collect_examples` |
+| **Feature engineering** | Regex `\w{2,}` tokenization, capped at `MAX_TOKENS = 256`, hashed via `zlib.crc32(tok) % 16384` (stable across processes, no vocabulary file needed) | `ml/features.py` |
+| **Algorithm selection** | `EmbeddingBag(16384, 32, mode="mean")` → `Linear(32, 64)` → `ReLU` → `Dropout(0.3)` → `Linear(64, 3)`. Handles variable-length text without padding and trains in seconds on CPU | `ml/model.py` |
+| **Training** | Stratified 80/20 split (`seed=7`), inverse-frequency class-weighted `CrossEntropyLoss`, `AdamW(lr=3e-3, weight_decay=1e-4)`, grad-norm clip `5.0`, early stopping on validation loss (`patience=6`, `min_delta=1e-4`) | `ml/trainer.py` |
+| **Hyperparameter tuning** | Fixed, conservative defaults (`embed_dim=32`, `hidden=64`, `dropout=0.3`, `lr=3e-3`, `batch_size=32`, `epochs <= 40`, `patience=6`) to avoid overfitting small personal datasets | `ml/trainer.py` |
+| **Evaluation** | Held-out accuracy, best validation loss, and per-class precision/recall/support across `action`, `fyi`, `skip` | `trainer.train_triage` |
+| **Safety calibration** | Sweeps `(0.80, 0.85, 0.90, 0.93, 0.95, 0.97, 0.98, 0.99)` to pick the smallest threshold reaching `TARGET_SKIP_PRECISION = 0.97` with `>= 5` predicted skips and `MIN_VAL_SKIPS = 10`; otherwise sets `auto_skip_safe=False` | `trainer._choose_skip_threshold` |
 | **Model comparison** | Each training run is stored; the newest becomes the active model and previous ones are deactivated | `ml_service.train_for_user` |
 | **Saving and deployment** | `torch.save` to bytes → `TriageModel.checkpoint` (database BLOB, so it survives stateless hosts); loaded with `torch.load(..., weights_only=True)` | `ml/model.py` |
-| **Inference guard rails** | Used only if enabled **and** safe **and** confidence ≥ max(model, user threshold); never for priority senders or mail you wrote | `ml/triage.py` |
+| **Inference guard rails** | Used only if `auto_skip_safe` **and** `label == "skip"` **and** `conf >= max(model_thr, user_thr)`; bypassed for `sent`/`self` roles and exact/`@domain` priority senders | `ml/triage.py` |
 
 The precision estimate comes from a small validation set, so it is noisy; the user-adjustable minimum confidence (default 0.97) adds margin. Keep the model off until you have compared a few briefings.
 
@@ -729,7 +807,7 @@ aurora/
 ### Local installation
 
 ```bash
-git clone <your-repo-url> aurora && cd aurora
+git clone https://github.com/CODERYASH2909/Mail-Agent.git aurora && cd aurora
 python3.12 -m venv .venv && source .venv/bin/activate
 
 # CPU PyTorch + pinned dependencies
@@ -998,10 +1076,11 @@ Option B (clasp):   cd appsscript && clasp create --type standalone --title Auro
                     && clasp push && clasp open
 ```
 
-* **Run order:** `setupProperties()` (stores your key) → `previewBriefing()` (saves the briefing as a Gmail **draft**, sends nothing) → `installTrigger()` (daily).
+* **Run order:** Set `AI_PROVIDER` and API key in Script Properties (or run `setupProperties()`) → `previewBriefing()` (saves the briefing as a Gmail **draft**, sends nothing) → `installTrigger()` (daily).
+* **Configured defaults in this repo:** `timeZone` is set to `Asia/Kolkata` in `appsscript/src/appsscript.json`, `MAX_EMAILS` is `25` in `appsscript/src/config.gs`, and the Gemini adapter defaults to `gemini-3.5-flash-lite` in `appsscript/src/providers/gemini.gs`.
 * **Not available there:** the PyTorch triage model, the web UI, multi-user support, parallel AI calls and the database - Apps Script cannot run Python.
-* **Watch the limits:** Apps Script has a per-execution time limit and daily quotas; with Gemini's free tier lower `MAX_EMAILS` to about 25.
-* **Verification status:** the code is tested under Node with stand-ins for Google's services (29 tests); the deployment steps themselves were not executed here. Full details, configuration table and limits: [`appsscript/README.md`](appsscript/README.md).
+* **Watch the limits:** Apps Script has a ~6-minute per-execution time limit and daily quotas; keeping `MAX_EMAILS` at `25` keeps Gemini's 8s rate-limit spacing safely under the execution cap.
+* **Verification status:** all 29 unit tests pass under Node with stand-ins for Google's services (`node --test tests/aurora.test.js`), and the Apps Script edition has been pushed via `clasp` and scheduled with `installTrigger()`. Full details, configuration table and limits: [`appsscript/README.md`](appsscript/README.md).
 
 ---
 

@@ -63,11 +63,11 @@ Defaults live in `CONFIG` in `config.gs`; **Script Properties** (Project Setting
 | Property | Default | Notes |
 |---|---|---|
 | `AI_PROVIDER` | `claude` in code (`setupProperties` sets `gemini`) | `claude`, `openai`, `gemini`, `grok` |
-| `AI_MODEL` | provider default | `claude-haiku-4-5`, `gpt-4o`, `gemini-2.5-flash`, `grok-3` |
+| `AI_MODEL` | provider default | `claude-haiku-4-5`, `gpt-4o`, `gemini-3.5-flash-lite`, `grok-3` |
 | `CLAUDE_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY`, `GROK_API_KEY` | - | or the generic `AI_API_KEY` |
 | `HOURS_BACK` | 20 | first run only |
 | `MAX_LOOKBACK_HOURS` | 96 | hard cap on the scan window |
-| `MAX_EMAILS` | 40 | **lower it (about 25) on Gemini's free tier** - see limits |
+| `MAX_EMAILS` | 25 | safe default for Gemini's free tier (8 s gap) within Apps Script's ~6 min limit |
 | `MAX_BODY_CHARS` | 2000 | now settable here (was code-only) |
 | `SENT_CONTEXT_DAYS` / `SENT_CONTEXT_MAX` | 5 / 40 | `0` days disables sent-mail context |
 | `PRIORITY_CONTACTS` | none | comma-separated addresses, or `@domain.com` for a whole domain |
@@ -94,7 +94,7 @@ Same structure and file names; the following were fixed or added (all covered by
 | Drafts could be treated as the latest message | Drafts ignored |
 | Gmail links hard-wired to `/u/0/` | `authuser=<your address>` |
 | `MAX_BODY_CHARS` editable only in code | Script Property |
-| OpenAI/Gemini JSON mode unused | JSON mode requested where supported; newer OpenAI models use `max_completion_tokens`; Gemini 2.5 Flash thinking tokens disabled so JSON isn't truncated |
+| OpenAI/Gemini JSON mode unused | JSON mode requested where supported; newer OpenAI models use `max_completion_tokens`; Gemini 2.5 Flash disables `thinkingBudget` while Gemini 3.5 Flash-Lite defaults to minimal thinking |
 
 ## Limits to know about
 
