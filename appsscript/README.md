@@ -1,4 +1,4 @@
-# Aurora - Google Apps Script edition
+# Mail Agent - Google Apps Script edition
 
 The same morning-briefing agent, running **entirely inside your Google account** with no server, no hosting and no cost beyond your AI provider (Gemini has a free tier). Apps Script runs the code on Google's infrastructure on a daily trigger; it reads Gmail and Calendar with your own permissions and e-mails you the briefing.
 
@@ -17,16 +17,16 @@ This folder is **independent of the Python app** in the parent directory. Apps S
 
 ## What it does
 
-Collects inbox threads since the last successful briefing → analyses each with your chosen AI (category, summary, **who owes the next step**, proposed reply) → writes an executive overview using your calendar → a rule-based critic reviews the result and sends failures back for one stricter retry → e-mails you one HTML briefing: today's schedule, overview, *Requires Your Attention*, *Waiting on Others*, *Worth Reading*, a skipped count, and *Could Not Analyze* for anything that still failed. Skipped threads get the Gmail label `Aurora/Skipped`. Proposed replies are `mailto:` drafts - Aurora never sends replies for you.
+Collects inbox threads since the last successful briefing → analyses each with your chosen AI (category, summary, **who owes the next step**, proposed reply) → writes an executive overview using your calendar → a rule-based critic reviews the result and sends failures back for one stricter retry → e-mails you one HTML briefing: today's schedule, overview, *Requires Your Attention*, *Waiting on Others*, *Worth Reading*, a skipped count, and *Could Not Analyze* for anything that still failed. Skipped threads get the Gmail label `Aurora/Skipped`. Proposed replies are `mailto:` drafts - Mail Agent never sends replies for you.
 
 ## Deploy (about 5 minutes)
 
 ### Option A - Apps Script editor (no tools needed)
 
-1. Go to <https://script.google.com> → **New project**, name it *Aurora*.
+1. Go to <https://script.google.com> → **New project**, name it *Mail Agent*.
 2. **Project Settings** → tick *Show "appsscript.json" manifest file in editor*. Replace its contents with `src/appsscript.json` (change `timeZone` to yours, e.g. `Europe/Bucharest`).
 3. Add every file from `src/` as a script file with the same name (File **+** → Script, paste the contents). Include the four files under `src/providers/` - name them `claude`, `openai`, `gemini`, `grok`.
-4. Open `setup.gs`, paste your key into `GEMINI_KEY` (free at <https://aistudio.google.com>), choose `setupProperties` in the function dropdown and click **Run**. Approve the permissions (for "Google hasn't verified this app": *Advanced → Go to Aurora → Allow* - normal for personal scripts).
+4. Open `setup.gs`, paste your key into `GEMINI_KEY` (free at <https://aistudio.google.com>), choose `setupProperties` in the function dropdown and click **Run**. Approve the permissions (for "Google hasn't verified this app": *Advanced → Go to Mail Agent → Allow* - normal for personal scripts).
 5. **Remove the key from `setup.gs`** once it has run - it now lives in *Project Settings → Script Properties*.
 6. Run **`previewBriefing`** - it saves the briefing as a **Gmail draft** (nothing is sent). Check *Drafts* and the execution log.
 7. Run **`installTrigger`** - the briefing now arrives daily at `BRIEFING_HOUR` (default 7, in the manifest's time zone).
@@ -37,7 +37,7 @@ Collects inbox threads since the last successful briefing → analyses each with
 npm install -g @google/clasp
 clasp login
 cd appsscript
-clasp create --type standalone --title "Aurora" --rootDir src   # creates .clasp.json (git-ignored)
+clasp create --type standalone --title "Mail Agent" --rootDir src   # creates .clasp.json (git-ignored)
 clasp push                                                      # answer Yes if asked to overwrite the manifest
 clasp open                                                      # then do steps 4-7 above
 ```

@@ -1,10 +1,10 @@
-# Aurora
+# Mail Agent
 
 **An agentic AI morning briefing for Gmail and Google Calendar - Python, LangGraph and PyTorch.**
 
-Every morning Aurora reads your inbox and calendar, has a team of cooperating AI agents classify and summarise each email, and delivers one structured briefing: today's schedule, an executive overview, what needs *you*, what you are *waiting on others* for, what is worth reading, and what was skipped. Proposed replies open as pre-filled drafts - Aurora never sends anything on your behalf except the briefing to yourself.
+Every morning Mail Agent reads your inbox and calendar, has a team of cooperating AI agents classify and summarise each email, and delivers one structured briefing: today's schedule, an executive overview, what needs *you*, what you are *waiting on others* for, what is worth reading, and what was skipped. Proposed replies open as pre-filled drafts - Mail Agent never sends anything on your behalf except the briefing to yourself.
 
-Aurora v2 is a Python re-implementation of the original Google Apps Script project (see [Origin and attribution](#origin-and-attribution)) with a web UI, a database, a LangGraph multi-agent workflow, a PyTorch triage model, Docker packaging and Google Cloud Run deployment.
+Mail Agent is derived from and re-implements the open-source Aurora Google Apps Script project (see [Origin and attribution](#origin-and-attribution)) with a web UI, a database, a LangGraph multi-agent workflow, a PyTorch triage model, Docker packaging and Google Cloud Run deployment.
 
 > **Honesty note - what has and has not been verified.** See [Testing](#13-testing-and-validation) for exact numbers. In short: all logic, the HTTP API, the database layer, the LangGraph workflow, the PyTorch pipeline and the browser UI were tested automatically (129 tests, 95 % line coverage, plus a Chromium run of the real UI). **Not** verified in this repository's development environment: live calls to Google (OAuth, Gmail, Calendar) and to the LLM providers (those are tested against recorded-shape HTTP doubles), `docker build`, and the Cloud Run script. Expect to do a first real-account smoke test yourself.
 
@@ -53,7 +53,7 @@ The two are **independent code bases** with the same design: Apps Script can onl
 
 **Problem.** An inbox mixes mail that needs a decision with newsletters, notifications, and requests you already delegated. Reading all of it every morning is slow, and naive "needs a reply" filters tell you to do things you have already asked someone else to do.
 
-**Solution.** Aurora runs once a day per user and:
+**Solution.** Mail Agent runs once a day per user and:
 
 1. collects every inbox thread that arrived since the last *successful* briefing,
 2. optionally filters obvious newsletters locally with a small PyTorch model (saving LLM calls),
@@ -284,7 +284,7 @@ flowchart TB
 
 ## 5. Multi-agent architecture
 
-Aurora's agents are LangGraph nodes sharing a typed state (`BriefingState`). There is no general "agent framework" magic: each agent is a plain function with explicit inputs and outputs, and the LLM is called only where language understanding is needed.
+Mail Agent's agents are LangGraph nodes sharing a typed state (`BriefingState`). There is no general "agent framework" magic: each agent is a plain function with explicit inputs and outputs, and the LLM is called only where language understanding is needed.
 
 ```mermaid
 flowchart LR
@@ -306,7 +306,7 @@ flowchart LR
 
 | Agent (node) | Responsibility | Uses an LLM? | Code |
 |---|---|---|---|
-| **Collector** | Compute the scan window, fetch threads, calendar and sent mail, drop Aurora's own briefings, put priority senders first | No | `graph.py: collector` |
+| **Collector** | Compute the scan window, fetch threads, calendar and sent mail, drop Mail Agent's own briefings, put priority senders first | No | `graph.py: collector` |
 | **Triage (PyTorch)** | Skip e-mails a trained local model is very sure are skippable | No (local neural net) | `graph.py: triage`, `ml/triage.py` |
 | **Analyst** | Classify and summarise each e-mail; decide ownership; draft replies | Yes (1 call per e-mail, parallel) | `agents/analyst.py` |
 | **Summariser** | Write the 2-4 sentence executive overview | Yes (1 call) | `agents/summarizer.py` |
@@ -484,7 +484,7 @@ flowchart TD
 
 ## 7. Machine-learning workflow (local triage model)
 
-Aurora's core analysis is *inference with hosted LLMs* - no model training is needed for that. The ML workflow below concerns the one learned component (in the Python edition), the optional local triage classifier (`TriageNet`), whose purpose is to cut cost and latency by skipping obvious newsletters without an API call.
+Mail Agent's core analysis is *inference with hosted LLMs* - no model training is needed for that. The ML workflow below concerns the one learned component (in the Python edition), the optional local triage classifier (`TriageNet`), whose purpose is to cut cost and latency by skipping obvious newsletters without an API call.
 
 ```mermaid
 flowchart LR
@@ -722,7 +722,7 @@ Example - run detail (abridged):
 ## 11. Project folder structure
 
 ```text
-aurora/
+Mail-Agent/
 ├── README.md
 ├── Dockerfile                  Image: Python 3.12, CPU PyTorch, non-root user, healthcheck
 ├── docker-compose.yml          Local container run with a persistent volume
@@ -807,7 +807,7 @@ aurora/
 ### Local installation
 
 ```bash
-git clone https://github.com/CODERYASH2909/Mail-Agent.git aurora && cd aurora
+git clone https://github.com/CODERYASH2909/Mail-Agent.git && cd Mail-Agent
 python3.12 -m venv .venv && source .venv/bin/activate
 
 # CPU PyTorch + pinned dependencies
@@ -1000,7 +1000,7 @@ docker run --rm -p 8080:8080 --env-file .env -v aurora-data:/app/data aurora
 * **No database migrations**; **no account-level rate limiting**; **single worker process** by design (runs are threads in the web process; a restart marks in-flight runs as failed and the next run re-covers the window).
 * **Gmail threads are fetched sequentially** (≤ 200 calls); very large scans are slower than the LLM stage. Gmail API quotas apply.
 * The local triage model's precision estimate comes from a small validation set; treat it as a cost optimiser, not a guarantee.
-* Briefing e-mails are delivered to the user's own inbox and can therefore appear in the next scan; Aurora filters its own briefings by sender and subject (agent name), so renaming the agent changes what is filtered.
+* Briefing e-mails are delivered to the user's own inbox and can therefore appear in the next scan; Mail Agent filters its own briefings by sender and subject (agent name, `PERSONA_NAME`), so renaming the agent changes what is filtered.
 
 ---
 
@@ -1067,12 +1067,12 @@ The same fixes (failures kept visible and not labelled, exact matching, retries 
 
 ## 18. Apps Script edition: deploy on Google Apps Script
 
-`appsscript/` contains the original Aurora script project, kept in its original file structure and updated with the fixes above and the critic → repair loop. It deploys to Google Apps Script - no server, no Docker, no hosting cost - and is independent of the Python code.
+`appsscript/` contains the Google Apps Script edition of Mail Agent, kept in its original file structure and updated with the fixes above and the critic → repair loop. It deploys to Google Apps Script - no server, no Docker, no hosting cost - and is independent of the Python code.
 
 ```text
 Option A (editor):  script.google.com → New project → paste src/*.gs and appsscript.json
                     → run setupProperties → previewBriefing → installTrigger
-Option B (clasp):   cd appsscript && clasp create --type standalone --title Aurora --rootDir src
+Option B (clasp):   cd appsscript && clasp create --type standalone --title "Mail Agent" --rootDir src
                     && clasp push && clasp open
 ```
 
@@ -1086,4 +1086,4 @@ Option B (clasp):   cd appsscript && clasp create --type standalone --title Auro
 
 ## Origin and attribution
 
-Aurora is derived from the open-source **Aurora** Google Apps Script project by Eloquentix (<https://eloquentix.com>), which was published under the MIT License. The `appsscript/` folder contains that project's original source files, modified as described above; the Python code is a re-implementation of the same design. This repository does **not** include the original `LICENSE` file, at the maintainer's request; note that the MIT License itself requires that copies or substantial portions of the original software retain the original copyright and permission notice. If you redistribute this project, keep that attribution (or restore the license file) and add a license of your own for the new code.
+Mail Agent is derived from the open-source **Aurora** Google Apps Script project by Eloquentix (<https://eloquentix.com>), which was published under the MIT License. The `appsscript/` folder contains that project's original source files, modified as described above; the Python code is a re-implementation of the same design. This repository does **not** include the original `LICENSE` file, at the maintainer's request; note that the MIT License itself requires that copies or substantial portions of the original software retain the original copyright and permission notice. If you redistribute this project, keep that attribution (or restore the license file) and add a license of your own for the new code.
