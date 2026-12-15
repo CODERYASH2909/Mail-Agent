@@ -4,7 +4,9 @@
 
 Every morning Mail Agent reads your inbox and calendar, has a team of cooperating AI agents classify and summarise each email, and delivers one structured briefing: today's schedule, an executive overview, what needs *you*, what you are *waiting on others* for, what is worth reading, and what was skipped. Proposed replies open as pre-filled drafts - Mail Agent never sends anything on your behalf except the briefing to yourself.
 
-Mail Agent is derived from and re-implements the open-source Aurora Google Apps Script project (see [Origin and attribution](#origin-and-attribution)) with a web UI, a database, a LangGraph multi-agent workflow, a PyTorch triage model, Docker packaging and Google Cloud Run deployment.
+Mail Agent is the project name used throughout this repository. It builds on and re-implements an open-source Google Apps Script project, alongside a web UI, database, LangGraph multi-agent workflow, PyTorch triage model, Docker packaging and Google Cloud Run deployment. The original project's required attribution is documented in [Origin and attribution](#origin-and-attribution).
+
+> **Project naming note.** The product and repository are named **Mail Agent**. A few legacy technical identifiers (the `aurora` CSRF header value, database/container names, `Aurora/Skipped` Gmail label, and `aurora.test.js` test filename) are retained exactly because they are still used by the current code. Renaming those identifiers in this README alone would make the setup and workflow instructions inaccurate. The original project's name is retained only where needed for technical compatibility and attribution.
 
 > **Honesty note - what has and has not been verified.** See [Testing](#13-testing-and-validation) for exact numbers. In short: all logic, the HTTP API, the database layer, the LangGraph workflow, the PyTorch pipeline and the browser UI were tested automatically (129 tests, 95 % line coverage, plus a Chromium run of the real UI). **Not** verified in this repository's development environment: live calls to Google (OAuth, Gmail, Calendar) and to the LLM providers (those are tested against recorded-shape HTTP doubles), `docker build`, and the Cloud Run script. Expect to do a first real-account smoke test yourself.
 
@@ -96,7 +98,7 @@ The two are **independent code bases** with the same design: Apps Script can onl
 | 13 | **Local PyTorch triage** *(optional)* | Small neural network learns from the LLM's own labels and skips emails it is very sure are skippable | `ml/` |
 | 14 | **Parallel analysis with rate limiting** | Thread pool (default 4 workers) behind one thread-safe rate limiter (Gemini 7 req/min, others 300) | `llm/client.py` |
 | 15 | **Retries for every provider** | 429/5xx/network errors with back-off (Gemini keeps the original 15/30/60 s), `Retry-After` honoured | `llm/client.py` |
-| 16 | **Gmail label** `Aurora/Skipped` | Applied to skipped threads (never to ones that failed analysis) | `google/gmail.py` |
+| 16 | **Mail Agent skipped-mail labelling** (legacy Gmail label: `Aurora/Skipped`) | Applied to skipped threads (never to ones that failed analysis) | `google/gmail.py` |
 | 17 | **HTML + plain-text briefing** | Newspaper-style inline-CSS e-mail; everything escaped | `briefing/render.py` |
 | 18 | **Three run modes** | *Run now* (full, sends), *Test* (last 4 h, max 5, sends), *Preview* (same window, sends nothing, labels nothing) | `agents/graph.py` |
 | 19 | **Live agent trace** | The UI shows each agent step while the run executes | `services/runner.py`, `static/` |
@@ -197,8 +199,7 @@ flowchart TB
     SPA -->|"JSON over HTTPS plus CSRF header"| MW
     MW --> AUTHR
     MW --> APIR
-    MW --> CRONR
-    SCHEDULER_EXT -->|"POST with secret header"| CRONR
+    MW --> CRONR    SCHEDULER_EXT -->|"POST with secret header"| CRONR
     AUTHR <--> GOOGLE
     APIR --> SETS
     APIR --> RUNNER
@@ -377,7 +378,7 @@ If the critic reports retryable problems and `repair_attempts < max_repairs` (1)
 
 ### Delivery
 
-Renders HTML and plain text, optionally fetches the Augur block, labels skipped threads (`Aurora/Skipped`; failed analyses are excluded), sends the briefing to the user, and records the Gmail message id. In *preview* mode it renders only.
+Renders HTML and plain text, optionally fetches the Augur block, labels skipped threads with the legacy Gmail label (`Aurora/Skipped`; failed analyses are excluded), sends the briefing to the user, and records the Gmail message id. In *preview* mode it renders only.
 
 ---
 
@@ -397,7 +398,6 @@ Renders HTML and plain text, optionally fetches the Augur block, labels skipped 
 10. **Delivery** renders, labels, sends.
 11. **Persist.** The runner stores one `EmailAnalysisRow` per e-mail, the `Briefing` (HTML, plain text, sent flag, Gmail message id), run statistics, and - only for a *full* run whose briefing was actually sent - advances `User.last_run_epoch` to the run's **start** time, in the same commit.
 12. **Failure handling.** Any exception marks the run `failed` with a sanitised message; the watermark is untouched, so the next run re-covers the window. Each LangGraph step is appended to `Run.events`, which the UI polls every 1.5 s.
-
 ```mermaid
 flowchart TD
     T(["Click or hourly cron"]) --> CR["Create Run - reject if one is active"]
@@ -597,8 +597,7 @@ erDiagram
         text encrypted_augur_url
         bool schedule_enabled
         int max_workers
-        int requests_per_minute
-        bool collect_training_data
+        int requests_per_minute        bool collect_training_data
         bool use_local_triage
         float local_triage_threshold
     }
@@ -797,8 +796,7 @@ Mail-Agent/
 
 ### Prerequisites
 
-* Python 3.12
-* A Google Cloud project with the **Gmail API** and **Google Calendar API** enabled, and an **OAuth client of type "Web application"**:
+* Python 3.12* A Google Cloud project with the **Gmail API** and **Google Calendar API** enabled, and an **OAuth client of type "Web application"**:
   1. *APIs & Services → OAuth consent screen*: add yourself (and any other users) as **test users**.
   2. *Credentials → Create credentials → OAuth client ID → Web application*.
   3. *Authorized redirect URI*: `http://localhost:8080/auth/callback` (for local use).
@@ -997,8 +995,7 @@ docker run --rm -p 8080:8080 --env-file .env -v aurora-data:/app/data aurora
 * **Prompt injection cannot be eliminated** - a hostile e-mail could skew its own classification or summary. Mitigations above limit the blast radius to a misleading briefing entry.
 * **Not tested against live services**: Google OAuth/Gmail/Calendar, the four LLM APIs, PostgreSQL, Docker build, Cloud Run script (see Testing). Provider request details for newer models (for example OpenAI's `max_completion_tokens` models and Gemini's `thinkingBudget`) follow documented behaviour but have not been called for real.
 * **Augur URL checks are static** - a DNS name that later resolves to a private address (DNS rebinding) is not detected.
-* **No database migrations**; **no account-level rate limiting**; **single worker process** by design (runs are threads in the web process; a restart marks in-flight runs as failed and the next run re-covers the window).
-* **Gmail threads are fetched sequentially** (≤ 200 calls); very large scans are slower than the LLM stage. Gmail API quotas apply.
+* **No database migrations**; **no account-level rate limiting**; **single worker process** by design (runs are threads in the web process; a restart marks in-flight runs as failed and the next run re-covers the window).* **Gmail threads are fetched sequentially** (≤ 200 calls); very large scans are slower than the LLM stage. Gmail API quotas apply.
 * The local triage model's precision estimate comes from a small validation set; treat it as a cost optimiser, not a guarantee.
 * Briefing e-mails are delivered to the user's own inbox and can therefore appear in the next scan; Mail Agent filters its own briefings by sender and subject (agent name, `PERSONA_NAME`), so renaming the agent changes what is filtered.
 
@@ -1034,7 +1031,7 @@ Realistic next steps - **none of these is implemented**:
 | `briefing.gs`, `augur.gs`, `utils.gs` | `briefing/render.py`, `briefing/augur.py`, `utils.py` |
 | `appsscript.json` (OAuth scopes) | `google/auth.py` (`gmail.modify`, `calendar.readonly`, identity) |
 
-Everything functional in the original is preserved: incremental window and watermark, thread context, recipient roles, sent-mail context, the three categories and sub-categories, ownership/delegation logic, proposed replies, priority contacts, calendar with Meet links, executive overview, verification pass, `Aurora/Skipped` label, four providers with the original default models, HTML + plain-text briefing, Augur block, daily trigger.
+Everything functional in the original is preserved: incremental window and watermark, thread context, recipient roles, sent-mail context, the three categories and sub-categories, ownership/delegation logic, proposed replies, priority contacts, calendar with Meet links, executive overview, verification pass, Mail Agent's skipped-mail labelling (legacy Gmail label: `Aurora/Skipped`), four providers with the original default models, HTML + plain-text briefing, Augur block, daily trigger.
 
 ### Bugs and weaknesses fixed
 
