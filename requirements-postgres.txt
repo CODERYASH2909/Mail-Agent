@@ -1,0 +1,3 @@
+# Optional: PostgreSQL driver for DATABASE_URL=postgresql+psycopg://... (e.g. Cloud SQL).
+# NOTE: the test-suite runs on SQLite only; PostgreSQL support is untested.
+psycopg[binary]>=3.2

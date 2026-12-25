@@ -1,0 +1,15 @@
+# Local run:  cp .env.example .env  (fill it in)  &&  docker compose up --build
+services:
+  mail-agent:
+    build: .
+    ports:
+      - "8080:8080"
+    env_file: .env
+    environment:
+      DATABASE_URL: sqlite:////app/data/mail-agent.db
+      ENABLE_INTERNAL_SCHEDULER: "true"   # fine on a single long-running container
+    volumes:
+      - mail-agent-data:/app/data
+    restart: unless-stopped
+volumes:
+  mail-agent-data:
